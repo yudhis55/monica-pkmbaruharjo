@@ -1245,12 +1245,17 @@ export async function buildApp() {
     return { ...res, stats: await store.proxyStats() };
   });
 
-  app.get('/api/proxy/stats', async () => ({
-    stats: await store.proxyStats(),
-    working: await store.workingProxies(10),
-    transport: getTransport().label,
-    directAvailable: CONFIG.ssiFetch,
-  }));
+  app.get('/api/proxy/stats', async () => {
+    // Dibersihkan saat dibaca supaya angka "koneksi siap dipakai" hanya menghitung
+    // hasil uji ≤ 3 hari, walau tombol "Siapkan koneksi" belum diklik lagi.
+    await store.pruneProxies(3);
+    return {
+      stats: await store.proxyStats(),
+      working: await store.workingProxies(10),
+      transport: getTransport().label,
+      directAvailable: CONFIG.ssiFetch,
+    };
+  });
 
   // Prod berjalan tanpa campur tangan: perpanjang sesi sebelum kedaluwarsa.
   // refresh_token single-use, jadi selalu lewat kunci tulis DB.

@@ -716,6 +716,8 @@ export class Store {
   async finishRun(id: number, patch: { status: string; pages?: number; fetched?: number; inserted?: number; updated?: number; message?: string }) {
     await this.db.prepare('UPDATE sync_run SET finished_at=?, status=?, pages=?, fetched=?, inserted=?, updated=?, message=? WHERE id=?')
       .run([new Date().toISOString(), patch.status, patch.pages ?? 0, patch.fetched ?? 0, patch.inserted ?? 0, patch.updated ?? 0, patch.message ?? null, id]);
+    // Satu-satunya tempat run selesai (web + CLI), jadi di sini pula riwayat tua dibuang.
+    await this.pruneRuns();
   }
 
   /**
@@ -884,11 +886,33 @@ export class Store {
     };
   }
 
-  /** Buang entri yang sudah lama tidak pernah berhasil, supaya tabel tidak menggelembung. */
-  async pruneProxies(olderThanDays = 7): Promise<number> {
+  /**
+   * Buang entri proxy yang terakhir diuji lebih dari `olderThanDays` lalu.
+   *
+   * Status `data_ok` yang basi tidak bisa dipercaya: proxy publik gratis mati dalam
+   * hitungan jam, jadi hasil uji 3 hari lalu sudah tidak bermakna. Semua entri tua
+   * dibuang (bukan hanya yang gagal), termasuk yang dulu `data_ok = 1` dan tidak
+   * sempat diuji ulang. Dipanggil di akhir `refreshProxyPool`: entri yang baru diuji
+   * punya `last_checked` baru sehingga tidak ikut terhapus.
+   */
+  async pruneProxies(olderThanDays = 3): Promise<number> {
     const cutoff = new Date(Date.now() - olderThanDays * 86_400_000).toISOString();
     const r = await this.db.prepare(
-      `DELETE FROM proxy_pool WHERE data_ok = 0 AND (last_checked IS NULL OR last_checked < ?)`,
+      `DELETE FROM proxy_pool WHERE last_checked IS NULL OR last_checked < ?`,
+    ).run([cutoff]);
+    return Number(r.changes ?? 0);
+  }
+
+  /**
+   * Buang riwayat run (`sync_run`) yang lebih tua dari `olderThanDays`, kecuali run
+   * terakhir. Run terakhir dipakai `/api/status` untuk "terakhir sinkron"; kalau
+   * tarikan terakhir sudah lebih tua dari batas dan ikut terhapus, UI akan melapor
+   * "belum pernah sinkron" padahal data ada.
+   */
+  async pruneRuns(olderThanDays = 7): Promise<number> {
+    const cutoff = new Date(Date.now() - olderThanDays * 86_400_000).toISOString();
+    const r = await this.db.prepare(
+      `DELETE FROM sync_run WHERE started_at < ? AND id <> (SELECT MAX(id) FROM sync_run)`,
     ).run([cutoff]);
     return Number(r.changes ?? 0);
   }

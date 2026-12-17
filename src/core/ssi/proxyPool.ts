@@ -133,6 +133,8 @@ export interface RefreshResult {
   probed: number;
   cryptoOk: number;
   dataOk: number;
+  /** Entri pool yang lebih tua dari 3 hari dan dibuang setelah uji. */
+  pruned: number;
   ms: number;
 }
 
@@ -185,6 +187,9 @@ export async function refreshProxyPool(
     });
   }
 
+  // Dibuang setelah uji: entri yang baru diuji punya `last_checked` sekarang.
+  const pruned = await store.pruneProxies(3);
+
   return {
     fetched: pool.length,
     indonesian: idOnly.length,
@@ -192,6 +197,7 @@ export async function refreshProxyPool(
     probed: outcomes.length,
     cryptoOk: outcomes.filter((o) => o.cryptoOk).length,
     dataOk: outcomes.filter((o) => o.dataOk).length,
+    pruned,
     ms: Date.now() - started,
   };
 }

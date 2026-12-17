@@ -1007,6 +1007,7 @@ $('#btnProxyRefresh').addEventListener('click', async () => {
     if (!res.ok) throw new Error(j.error ?? 'gagal');
     log('koneksi: ' + j.indonesian + ' IP Indonesia dari ' + j.fetched + ' entri, '
       + j.probed + ' diuji → ' + j.cryptoOk + ' lolos crypto-key, ' + j.dataOk + ' siap dipakai'
+      + (j.pruned ? ', ' + j.pruned + ' entri lama dibuang' : '')
       + ' (' + Math.round(j.ms / 1000) + ' dtk)', j.dataOk ? 'ok' : 'warn');
     await loadProxyInfo();
   } catch (e) {
