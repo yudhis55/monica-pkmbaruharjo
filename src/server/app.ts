@@ -8,7 +8,7 @@ import { normalizeNik } from '../core/normalize.ts';
 import { BULK_FLAG_REASONS, BULK_REASON_LABEL, applyBulkFlags, parseBulkFlagFile, writeBulkFlagTemplate } from '../core/bulkFlags.ts';
 import { buildCapaianPdf, PDF_MAX_ROWS } from '../core/pdfCapaian.ts';
 import { guessMapping, importAssignments, writeAssignmentTemplate, MANUAL_REASONS } from '../core/excel.ts';
-import { ensureFreshSession, probeSession, runSync } from '../core/sync.ts';
+import { ensureFreshSession, probeSession, runSync, type SessionProbe } from '../core/sync.ts';
 import { runDetailFetch } from '../core/detailRun.ts';
 import { refreshSession } from '../core/ssi/session.ts';
 import { BASE_URL, REFERER, USER_AGENT } from '../core/ssi/http.ts';
@@ -407,6 +407,27 @@ export async function buildApp() {
   });
 
   /**
+   * Jalankan satu operasi SSI lewat proxy Indonesia bila server ini tidak bisa menjangkau
+   * SSI langsung (Vercel membalas 403 ke IP cloud). Dipakai semua jalur sesi: captcha,
+   * login, cek sesi, perpanjang, dan timer perpanjang. Tarik data memakai `runWithProxy`
+   * sendiri karena butuh failover antar halaman.
+   */
+  async function withSsiProxy<T>(
+    fn: () => Promise<T>,
+  ): Promise<{ ok: true; value: T } | { ok: false; message: string }> {
+    if (CONFIG.ssiFetch) return { ok: true, value: await fn() };
+    const picked = await pickWorkingProxy(store, CONFIG.faskesCode);
+    if (!picked) return { ok: false, message: 'Belum ada proxy Indonesia yang lolos uji. Segarkan pool proxy dulu.' };
+    const t = await useProxyTransport(picked.raw);
+    if (!t) return { ok: false, message: `Proxy ${picked.raw} gagal dipasang.` };
+    try {
+      return { ok: true, value: await fn() };
+    } finally {
+      useDirectTransport();
+    }
+  }
+
+  /**
    * Cek sesi saat halaman dibuka. Tanpa cron: hanya dijalankan bila diminta UI,
    * dan hasilnya di-cache singkat supaya beberapa tab dalam satu menit tidak
    * menembak SSI berkali-kali.
@@ -415,7 +436,7 @@ export async function buildApp() {
    * (lihat catatan di /api/status). Pemeriksaan murni tampilan tidak boleh
    * mengubah status sesi yang dipakai proses sinkronisasi.
    */
-  let probeCache: { at: number; result: Awaited<ReturnType<typeof probeSession>> } | null = null;
+  let probeCache: { at: number; result: SessionProbe } | null = null;
   const PROBE_TTL_MS = 60_000;
   app.post('/api/session/probe', async (req) => {
     const now = Date.now();
@@ -424,7 +445,10 @@ export async function buildApp() {
       return { ...probeCache.result, cached: true };
     }
     const record = String((req.query as any)?.record ?? '') === '1';
-    const result = await probeSession(store, record);
+    const via = await withSsiProxy(() => probeSession(store, record));
+    const result = via.ok
+      ? via.value
+      : { state: 'unknown' as const, message: via.message, checkedAt: new Date().toISOString() };
     // Jangan cache kegagalan jaringan: pengunjung berikutnya berhak atas percobaan baru.
     if (result.state !== 'unknown') probeCache = { at: now, result };
     return { ...result, cached: false };
@@ -437,7 +461,9 @@ export async function buildApp() {
     const r = await store.withWriteLock(async () => {
       const fresh = await store.getSession();
       if (!fresh) return { ok: false as const, reason: 'expired' as const, message: 'Belum ada sesi.' };
-      const out = await refreshSession(fresh);
+      const via = await withSsiProxy(() => refreshSession(fresh));
+      if (!via.ok) return { ok: false as const, reason: 'network' as const, message: via.message };
+      const out = via.value;
       if (out.ok) { await store.saveSession(out.session); await store.clearSessionError(); }
       return out;
     });
@@ -572,14 +598,9 @@ export async function buildApp() {
       // Tanpa jalur langsung (Vercel), captcha pun harus diambil lewat proxy. Dipakai satu
       // proxy lalu ditutup: state captcha disimpan di DB, jadi POST login boleh memakai
       // proxy lain asalkan cookie jar-nya ikut (memang ikut, dari state).
-      if (!CONFIG.ssiFetch) {
-        const picked = await pickWorkingProxy(store, CONFIG.faskesCode);
-        if (!picked) return reply.code(503).send({ error: 'Belum ada proxy Indonesia yang lolos uji. Segarkan pool proxy dulu.' });
-        const t = await useProxyTransport(picked.raw);
-        if (!t) return reply.code(503).send({ error: `Proxy ${picked.raw} gagal dipasang.` });
-        try { return await fetchCaptcha(store); } finally { useDirectTransport(); }
-      }
-      return await fetchCaptcha(store);
+      const via = await withSsiProxy(() => fetchCaptcha(store));
+      if (!via.ok) return reply.code(503).send({ error: via.message });
+      return via.value;
     } catch (e: any) { return reply.code(502).send({ error: String(e?.message ?? e) }); }
   });
 
@@ -591,24 +612,12 @@ export async function buildApp() {
     }
     // Sama seperti captcha: di instance tanpa jalur langsung, login lewat proxy. Kredensial
     // tetap terenkripsi TLS end-to-end ke SSI; proxy hanya meneruskan byte.
-    let out: Awaited<ReturnType<typeof submitLogin>>;
-    if (!CONFIG.ssiFetch) {
-      const picked = await pickWorkingProxy(store, CONFIG.faskesCode);
-      if (!picked) return reply.code(503).send({ error: 'Belum ada proxy Indonesia yang lolos uji. Segarkan pool proxy dulu.' });
-      const t = await useProxyTransport(picked.raw);
-      if (!t) return reply.code(503).send({ error: `Proxy ${picked.raw} gagal dipasang.` });
-      try {
-        out = await submitLogin(store, {
-          email: String(body.email), password: String(body.password),
-          captchaId: String(body.captchaId), code: String(body.code),
-        });
-      } finally { useDirectTransport(); }
-    } else {
-      out = await submitLogin(store, {
-        email: String(body.email), password: String(body.password),
-        captchaId: String(body.captchaId), code: String(body.code),
-      });
-    }
+    const via = await withSsiProxy(() => submitLogin(store, {
+      email: String(body.email), password: String(body.password),
+      captchaId: String(body.captchaId), code: String(body.code),
+    }));
+    if (!via.ok) return reply.code(503).send({ error: via.message });
+    const out = via.value;
     if (!out.ok) return reply.code(401).send({ error: out.message, reason: out.reason });
 
 
@@ -1269,7 +1278,9 @@ export async function buildApp() {
         const fresh = await store.getSession();
         if (!fresh) return { ok: false as const, reason: 'expired' as const, message: 'Belum ada sesi.' };
         if (Date.now() - Date.parse(fresh.updatedAt) < MAX_AGE_MS) return { ok: true as const };
-        const out = await refreshSession(fresh);
+        const via = await withSsiProxy(() => refreshSession(fresh));
+        if (!via.ok) return { ok: false as const, reason: 'network' as const, message: via.message };
+        const out = via.value;
         if (out.ok) await store.saveSession(out.session);
         return out;
       });

@@ -843,6 +843,8 @@ let proxyReady = null;
 let sessionState = 'unknown';
 /** Sedang menjalankan /api/sync. */
 let syncingNow = false;
+/** Diisi true saat operator menekan "Hentikan"; pengulangan berhenti setelah bagian berjalan. */
+let syncAbort = false;
 
 /** "1 Nov 2026" — tanggal polos tanpa jam, untuk rentang. */
 function dayLabel(iso) {
@@ -923,7 +925,11 @@ function renderFlow() {
   $('#syncBar').style.width = (sweepDone ? 100 : Math.round((doneMonths / total) * 100)) + '%';
 
   let syncText;
-  if (syncingNow) syncText = 'Sedang menarik data…';
+  if (syncingNow) {
+    // Progres bulan ikut tampil selama pengulangan otomatis berjalan.
+    syncText = 'Sedang menarik data…'
+      + (!sweepDone && total > 1 ? ' (bulan ' + Math.min(doneMonths + 1, total) + ' dari ' + total + ')' : '');
+  }
   else if (!connOk) syncText = 'Menunggu koneksi siap.';
   else if (!sessionOk) syncText = 'Menunggu sesi aktif.';
   else if (!sweepDone) syncText = doneMonths + ' dari ' + total + ' bulan sudah tersapu — klik Lanjutkan.';
@@ -934,10 +940,12 @@ function renderFlow() {
   const stepSync = $('#stepSync');
   stepSync.dataset.state = syncingNow ? 'active' : !canSync ? 'pending' : sweepDone ? 'ok' : 'warn';
   const btn = $('#btnSync');
-  btn.disabled = !canSync || syncingNow;
+  // Saat berjalan tombol berubah jadi "Hentikan" (penghentian berlaku setelah bagian
+  // yang sedang diminta selesai — request yang sudah dikirim tidak bisa dibatalkan).
   // Saat masih terhalang, jangan tulis "Lanjutkan"/"Tarik ulang": belum ada yang bisa
   // dilanjutkan, dan label itu membuat orang mengira tombolnya rusak.
-  btn.textContent = syncingNow ? 'Menarik…'
+  btn.disabled = syncAbort || (!syncingNow && !canSync);
+  btn.textContent = syncingNow ? (syncAbort ? 'Menghentikan…' : 'Hentikan')
     : !canSync ? 'Tarik data'
     : !sweepDone ? 'Lanjutkan'
     : s.lastSyncAt ? 'Tarik ulang' : 'Mulai tarik data';
@@ -1069,21 +1077,59 @@ $('#btnRefresh').addEventListener('click', async () => {
   }
 });
 
+/**
+ * Satu panggilan /api/sync hanya mengerjakan sebagian sapuan (di Vercel: satu bulan,
+ * maksimal beberapa halaman) supaya tiap request selesai sebelum batas waktu fungsi.
+ * Selama server menjawab `done: false`, bagian berikutnya diambil otomatis di sini —
+ * operator cukup klik sekali. Batas keras mencegah loop berputar bila server tidak maju.
+ */
+const SYNC_MAX_CHUNKS = 80;
 $('#btnSync').addEventListener('click', async () => {
-  if (syncingNow) return;
+  if (syncingNow) { syncAbort = true; renderFlow(); return; }
   syncingNow = true;
+  syncAbort = false;
   renderFlow();
   log('mulai tarik data SSI');
+  let chunk = 0, fetched = 0, inserted = 0, updated = 0, stopped = '';
   try {
-    const res = await (await apiFetch('/api/sync', { method: 'POST' })).json();
-    if (res.error) throw new Error(res.error);
-    log('selesai: ' + fmt(res.fetched) + ' baris / ' + res.pages + ' halaman · +' + res.inserted
-      + ' baru · ~' + res.updated + ' berubah' + (res.done ? '' : ' — masih ada bulan berikutnya'), res.done ? 'ok' : 'warn');
-    if (res.message) log(res.message);
+    for (;;) {
+      chunk++;
+      const http = await apiFetch('/api/sync', { method: 'POST' });
+      const res = await http.json().catch(() => ({}));
+      if (!http.ok || res.error) throw new Error(res.error ?? ('HTTP ' + http.status));
+      fetched += Number(res.fetched ?? 0);
+      inserted += Number(res.inserted ?? 0);
+      updated += Number(res.updated ?? 0);
+      if (res.ok === false) {
+        log('bagian ' + chunk + ' gagal: ' + (res.message || 'tidak diketahui')
+          + (chunk > 1 ? ' — ' + fmt(fetched) + ' baris dari bagian sebelumnya sudah tersimpan' : ''), 'err');
+        stopped = 'gagal';
+        break;
+      }
+      log('bagian ' + chunk + ': ' + fmt(res.fetched) + ' baris / ' + res.pages + ' halaman · +' + res.inserted
+        + ' baru · ~' + res.updated + ' berubah' + (res.done ? ' · selesai' : ' · masih ada sisa, lanjut'),
+        res.done ? 'ok' : 'warn');
+      if (res.message) log(res.message);
+      // Progres bulan ikut diperbarui supaya bilah dan teks status bergerak tiap bagian.
+      try { await loadStatus(); } catch (e) { /* status gagal tidak menghentikan tarikan */ }
+      if (res.done) break;
+      if (syncAbort) { stopped = 'dihentikan'; break; }
+      if (chunk >= SYNC_MAX_CHUNKS) { stopped = 'batas'; break; }
+      await new Promise((r) => setTimeout(r, 600));
+    }
+    if (stopped === 'dihentikan') {
+      log('dihentikan — ' + fmt(fetched) + ' baris sejauh ini; klik Lanjutkan untuk meneruskan', 'warn');
+    } else if (stopped === 'batas') {
+      log('dihentikan setelah ' + chunk + ' bagian — klik Lanjutkan untuk meneruskan', 'warn');
+    } else if (!stopped) {
+      log('tarik data tuntas: ' + fmt(fetched) + ' baris · +' + inserted + ' baru · ~' + updated + ' berubah', 'ok');
+    }
   } catch (e) {
     log('tarik data gagal: ' + e.message, 'err');
   } finally {
     syncingNow = false;
+    syncAbort = false;
+    renderFlow();
     try {
       await loadStatus();
     } catch (e) {

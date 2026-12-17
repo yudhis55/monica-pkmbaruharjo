@@ -33,6 +33,10 @@ pusat data. `MONEV_SSI_FETCH` menentukan jalur (`on`/`off`, default: mati di Ver
 2. **Mulai tarik data** (langkah 4) memakai proxy tercepat yang masih hidup. Bila proxy mati di tengah
    jalan, `runWithProxy` berganti ke kandidat berikutnya; cursor sweep di database membuat
    percobaan ulang melanjutkan halaman yang sama, bukan mengulang dari awal.
+3. **Operasi sesi juga lewat proxy** saat `MONEV_SSI_FETCH=off`: captcha, login, cek sesi,
+   perpanjang, dan timer perpanjang otomatis memakai `pickWorkingProxy` + `useProxyTransport`
+   (satu proxy per operasi, ditutup sesudahnya). Tanpa itu ketiganya akan dibalas 403 oleh SSI
+   dari IP Vercel.
 
 Terukur 25 Nov 2026 dari mesin lokal dengan `MONEV_SSI_FETCH=off`:
 
@@ -48,9 +52,9 @@ Batasan yang perlu diketahui:
   itu pool menyimpan banyak kandidat dan pemakaian berganti saat gagal.
 - Sapuan lewat proxy **dipecah per bulan**, satu bulan per panggilan, dengan progres di
   `sweep.month`. Alasannya terukur: rentang setahun gagal `500` pada offset besar, sedangkan
-  per bulan lolos. Tombolnya berubah jadi **Lanjutkan** dan bilah progres menunjukkan
-  bulan yang sudah tersapu; klik sampai `done:true` — 12 kali untuk setahun. Dari PC
-  puskesmas, sapuan setahun selesai 27 detik dalam satu kali.
+  per bulan lolos. Halaman admin **melanjutkan sendiri** selama server menjawab `done:false`:
+  satu klik cukup untuk seluruh rentang; tombol berubah jadi **Hentikan** selama berjalan.
+  Dari PC puskesmas, sapuan setahun selesai 27 detik dalam satu kali.
 - Terukur 25 Nov 2026 dari prod (Vercel, lewat proxy): 2026 penuh selesai 12 panggilan,
   tiap bulan 0,3–106 dtk; total 8.094 baris. Satu bulan bisa gagal (proxy mati) dan
   diulang tanpa kehilangan bulan lain karena progresnya tersimpan.
