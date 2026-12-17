@@ -302,8 +302,12 @@ export type SessionProbe =
 /**
  * Cek sesi atas permintaan (bukan cron): dipanggil saat halaman dibuka.
  * Ringan — satu GET `/api/user-management/menu` ±0,4 detik, bukan sweep.
- * `record=false` (default) tidak menyentuh session_error: pemeriksaan tampilan
- * tidak boleh menandai sesi mati hanya karena /menu menolak.
+ *
+ * Hasil `invalid` TIDAK menulis session_error: `/menu` bisa 401 padahal
+ * `list-kunjungan-umum` masih melayani data (endpoint data hanya cek keberadaan cookie
+ * `token_eksternal` — terbukti dengan token karangan). Yang boleh menandai sesi mati
+ * hanya tarik/perpanjang sungguhan. `record=true` (cek manual) menghapus session_error
+ * lama bila probe membuktikan sesi hidup.
  */
 export async function probeSession(store: Store, record = false): Promise<SessionProbe> {
   const session = await store.getSession();
@@ -318,7 +322,6 @@ export async function probeSession(store: Store, record = false): Promise<Sessio
   } catch (e) {
     const message = String((e as any)?.message ?? e);
     if (e instanceof SsiSessionError && (e.status === 401 || e.status === 403)) {
-      if (record) await store.setSessionError(message);
       return { state: 'invalid', message, checkedAt: now };
     }
     // Jaringan/5xx tidak boleh dianggap sesi mati: hanya dilaporkan sebagai "tidak diketahui".

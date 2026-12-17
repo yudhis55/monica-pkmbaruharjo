@@ -423,9 +423,13 @@ token hanya di memori, jadi restart server mengunci ulang.
 
 **Cek sesi saat halaman dibuka** — `POST /api/session/probe` memanggil `GET /api/user-management/menu`
 (±0,4 detik), bukan sweep. Di-cache 60 detik per proses, jadi reload berulang tidak membebani SSI.
-Tanpa cron. Pemeriksaan ini **tidak menulis** `session_error` (mode tampilan); hanya
-`?force=1&record=1` dari tombol "Cek sesi sekarang" yang boleh menandai sesi ditolak.
-Alasannya: `/menu` bisa 401 walau `list-kunjungan-umum` masih melayani data.
+Tanpa cron. Di mode proxy panggilan ini juga lewat proxy Indonesia.
+Pemeriksaan ini **tidak menulis** `session_error` dan **tidak memblokir tarik data**:
+`/menu` bisa 401 walau `list-kunjungan-umum` masih melayani data (endpoint data hanya cek
+keberadaan cookie `token_eksternal`), jadi hasil probe hanya petunjuk di layar. Blokir baru
+terjadi bila tarik/perpanjang sungguhan ditolak 401/403 (`sessionError`). `?record=1`
+(dikirim tombol "Cek sesi") hanya menghapus `sessionError` lama bila probe ok — tidak
+pernah menandai sesi mati.
 
 ## Tampilan
 

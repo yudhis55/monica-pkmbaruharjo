@@ -897,14 +897,19 @@ function renderFlow() {
 
   // ---- langkah 2: sesi
   const stepSession = $('#stepSession');
-  const sessionOk = sessionState === 'ok';
-  stepSession.dataset.state = sessionOk ? 'ok' : sessionState === 'unknown' ? 'pending' : 'warn';
+  // Sesi bisa dipakai untuk tarik data selama ada token tersimpan dan SSI belum menolak
+  // saat tarik/perpanjang (`sessionError`). Probe /menu hanya petunjuk: /menu bisa 401
+  // padahal list-kunjungan-umum masih melayani (endpoint data hanya cek keberadaan cookie).
+  const canPull = Boolean(s.hasSession) && !s.sessionError;
+  const sessionOk = sessionState === 'ok' && canPull;
+  stepSession.dataset.state = sessionOk ? 'ok' : canPull ? 'pending' : 'warn';
   $('#stSession').textContent = sessionOk ? 'Sesi aktif'
-    : sessionState === 'none' ? 'Belum masuk'
-    : sessionState === 'bad' ? 'Sesi ditolak SSI'
+    : !s.hasSession ? 'Belum masuk'
+    : s.sessionError ? 'Sesi ditolak SSI'
+    : sessionState === 'bad' ? 'Sesi belum terverifikasi'
     : 'Belum diperiksa';
-  $('#stSession').dataset.tone = sessionOk ? 'ok' : sessionState === 'unknown' ? '' : 'bad';
-  if (!sessionOk && sessionState !== 'unknown' && !$('#stSessionSub').textContent) {
+  $('#stSession').dataset.tone = sessionOk ? 'ok' : !canPull ? 'bad' : '';
+  if (!canPull && !$('#stSessionSub').textContent) {
     $('#stSessionSub').textContent = 'Masuk lewat "Masuk atau ganti akun" di bawah.';
   }
 
@@ -917,7 +922,7 @@ function renderFlow() {
   const doneMonths = Math.min(total, Number(sweep.index) || 0);
   const sweepDone = sweep.done !== false;
   const connOk = canFetchSsi || hasProxy === true;
-  const canSync = connOk && sessionOk;
+  const canSync = connOk && canPull;
 
   // Bilah hanya bermakna bila sapuan memang dipecah per bulan (mode proxy).
   const showBar = total > 1;
@@ -931,7 +936,7 @@ function renderFlow() {
       + (!sweepDone && total > 1 ? ' (bulan ' + Math.min(doneMonths + 1, total) + ' dari ' + total + ')' : '');
   }
   else if (!connOk) syncText = 'Menunggu koneksi siap.';
-  else if (!sessionOk) syncText = 'Menunggu sesi aktif.';
+  else if (!canPull) syncText = 'Menunggu sesi aktif.';
   else if (!sweepDone) syncText = doneMonths + ' dari ' + total + ' bulan sudah tersapu — klik Lanjutkan.';
   else if (s.lastSyncAt) syncText = 'Selesai — ' + total + ' dari ' + total + ' bulan.';
   else syncText = 'Belum pernah ditarik.';
@@ -1026,21 +1031,26 @@ $('#btnProxyRefresh').addEventListener('click', async () => {
 });
 
 async function probe(force) {
-  if (!canFetchSsi) return { state: 'unavailable' };
+  // Juga berjalan di mode proxy: server memilih proxy Indonesia untuk panggilan ini.
   const btn = $('#btnProbe');
   busy(btn, true, 'Memeriksa…');
   try {
-    // record=1: pemaksaan manual boleh menandai sesi ditolak; pemeriksaan saat halaman dibuka tidak.
+    // record=1 (cek manual): server menghapus session_error lama bila probe ok, tetapi
+    // tidak pernah menandai sesi mati dari hasil /menu — /menu bisa 401 padahal
+    // list-kunjungan-umum masih melayani data.
     const res = await apiFetch('/api/session/probe' + (force ? '?force=1&record=1' : ''), { method: 'POST' });
     const j = await res.json();
     if (j.state === 'ok') {
       sessionState = 'ok';
+      if (force && statusNow) statusNow.sessionError = null;
       $('#stSessionSub').textContent = 'Diverifikasi ' + clock(j.checkedAt) + (j.cached ? ' (cache)' : '');
       log('sesi terverifikasi aktif');
     } else if (j.state === 'invalid') {
       sessionState = 'bad';
-      $('#stSessionSub').textContent = j.message;
-      log('sesi ditolak: ' + j.message, 'err');
+      const canPull = Boolean(statusNow?.hasSession) && !statusNow?.sessionError;
+      $('#stSessionSub').textContent = 'SSI menolak /menu: ' + j.message
+        + (canPull ? ' — tarik data tetap bisa dicoba; masuk ulang bila ditolak.' : '');
+      log('cek sesi: SSI menolak /menu — ' + j.message, canPull ? 'warn' : 'err');
     } else if (j.state === 'none') {
       sessionState = 'none';
       $('#stSessionSub').textContent = 'Belum ada sesi tersimpan.';

@@ -432,9 +432,9 @@ export async function buildApp() {
    * dan hasilnya di-cache singkat supaya beberapa tab dalam satu menit tidak
    * menembak SSI berkali-kali.
    *
-   * Ditulis HANYA bila ?record=1 karena /menu bisa 401 walau sweep masih jalan
-   * (lihat catatan di /api/status). Pemeriksaan murni tampilan tidak boleh
-   * mengubah status sesi yang dipakai proses sinkronisasi.
+   * Hasil `invalid` tidak pernah menulis `session_error`: /menu bisa 401 walau data
+   * masih terbaca (lihat catatan di /api/status). `?record=1` (cek manual) hanya
+   * menghapus `session_error` lama bila probe membuktikan sesi hidup.
    */
   let probeCache: { at: number; result: SessionProbe } | null = null;
   const PROBE_TTL_MS = 60_000;
@@ -445,6 +445,7 @@ export async function buildApp() {
       return { ...probeCache.result, cached: true };
     }
     const record = String((req.query as any)?.record ?? '') === '1';
+    // Di mode proxy (Vercel) panggilan ini juga lewat proxy — sama seperti captcha/login.
     const via = await withSsiProxy(() => probeSession(store, record));
     const result = via.ok
       ? via.value
